@@ -1,0 +1,175 @@
+﻿3920:             if (static_cast<uint64_t>(cm.price) * 100ULL > static_cast<uint64_t>(prevP) * 75ULL) continue;
+3921:             if ((prevP - cm.price) < 10000u) continue;
+3922: 
+3923:             uint64_t misKey = (static_cast<uint64_t>(itemId) << 16) | static_cast<uint64_t>(cm.sid);
+3924:             activeMisKeys.insert(misKey);
+3925:             auto [fit, inserted] = g_misFirstSeen.emplace(misKey, nowGlowTick);
+3926:             uint64_t firstSeen = fit->second;
+3927: 
+3928:             std::string name = ResolveItemName(itemId);
+3929:             if (IsMispricedItemIgnored(itemId, name)) continue;
+3930:             if (!searchLower.empty()) {
+3931:                 char idBuf[32]{};
+3932:                 snprintf(idBuf, sizeof(idBuf), "%u", itemId);
+3933:                 std::string nameLower = name;
+3934:                 for (char& c : nameLower) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+3935:                 std::string sellLower = cm.label;
+3936:                 for (char& c : sellLower) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+3937:                 if (nameLower.find(searchLower) == std::string::npos &&
+3938:                     std::string(idBuf).find(searchLower) == std::string::npos &&
+3939:                     sellLower.find(searchLower) == std::string::npos) {
+3940:                     continue;
+3941:                 }
+3942:             }
+3943: 
+3944:             MispricedRow r;
+3945:             r.itemId = itemId;
+3946:             r.itemName = std::move(name);
+3947:             r.sellSid = cm.sid;
+3948:             r.sellLabel = cm.label;
+3949:             r.prevPrice = prevP;
+3950:             r.curPrice = cm.price;
+3951:             r.diff = static_cast<int64_t>(prevP) - static_cast<int64_t>(cm.price);
+3952:             r.dropPct = (prevP > 0) ? (static_cast<double>(r.diff) * 100.0 / static_cast<double>(prevP)) : 0.0;
+3953:             r.firstSeenTick = firstSeen;
+3954:             g_misRows.push_back(std::move(r));
+3955:         }
+3956:     }
+3957:     AppendFairDeals(g_misRows, g_misFirstSeen, activeMisKeys, searchLower, nowGlowTick);
+3958:     int64_t bestDiff = 0;
+3959:     for (const auto& r : g_misRows) {
+3960:         if (r.diff > bestDiff) {
+3961:             bestDiff = r.diff;
+3962:         }
+3963:     }
+3964:     for (const auto& r : g_misRows) {
+3965:         activeMisKeys.insert((static_cast<uint64_t>(r.itemId) << 16) | static_cast<uint64_t>(r.sellSid));
+3966:     }
+3967:     for (auto it = g_misFirstSeen.begin(); it != g_misFirstSeen.end(); ) {
+3968:         if (!activeMisKeys.count(it->first)) it = g_misFirstSeen.erase(it);
+3969:         else ++it;
+3970:     }
+3971: 
+3972:     std::sort(g_misRows.begin(), g_misRows.end(), [](const MispricedRow& a, const MispricedRow& b) {
+3973:         int cmp = 0;
+3974:         switch (g_misSortCol) {
+3975:         case 0: cmp = _stricmp(a.itemName.c_str(), b.itemName.c_str()); break;
+3976:         case 1: cmp = (a.prevPrice < b.prevPrice) ? -1 : (a.prevPrice > b.prevPrice ? 1 : 0); break;
+3977:         case 2: cmp = (a.curPrice < b.curPrice) ? -1 : (a.curPrice > b.curPrice ? 1 : 0); break;
+3978:         case 3: cmp = (a.diff < b.diff) ? -1 : (a.diff > b.diff ? 1 : 0); break;
+3979:         case 4: cmp = (a.dropPct < b.dropPct) ? -1 : (a.dropPct > b.dropPct ? 1 : 0); break;
+3980:         case 5: cmp = _stricmp(a.sellLabel.c_str(), b.sellLabel.c_str()); break;
+3981:         }
+3982:         return g_misSortAsc ? (cmp < 0) : (cmp > 0);
+3983:     });
+3984:     for (auto& [sid, m] : g_merchants) m.hasOpportunity = false;
+3985:     for (const auto& r : g_arbRows) {
+3986:         if (r.sellSid != 0) {
+3987:             auto mit = g_merchants.find(r.sellSid);
+3988:             if (mit != g_merchants.end()) mit->second.hasOpportunity = true;
+3989:         }
+3990:         if (r.buySid != 0) {
+3991:             auto mit = g_merchants.find(r.buySid);
+3992:             if (mit != g_merchants.end()) mit->second.hasOpportunity = true;
+3993:         }
+3994:     }
+3995:     for (const auto& r : g_misRows) {
+3996:         if (r.sellSid != 0) {
+3997:             auto mit = g_merchants.find(r.sellSid);
+3998:             if (mit != g_merchants.end()) mit->second.hasOpportunity = true;
+3999:         }
+4000:     }
+4001: 
+4002:     if (g_arbSummaryLbl && g_activeTab == 3) {
+4003:         size_t fairCount = 0;
+4004:         for (const auto& r : g_misRows) {
+4005:             if (IsFairDealRow(r)) ++fairCount;
+4006:         }
+4007:         size_t snapCount = g_misRows.size() - fairCount;
+4008:         wchar_t sbuf[256]{};
+4009:         if (g_prevCompare.minSellByItem.empty() && g_misRows.empty()) {
+4010:             if (g_snapMeta.lastSlot >= 1 && g_snapMeta.lastSlot <= 2) {
+4011:                 swprintf_s(sbuf, L"Slot %d kaydedildi (ilk kayit). Yeni tarama sonrasi tekrar 'Kaydet & Karsilastir'a basin.",
+4012:                     g_snapMeta.lastSlot);
+4013:             } else {
+4014:                 wcscpy_s(sbuf, L"Kayitli tarama yok · 'Kaydet & Karsilastir' ile taramayi kaydedip karsilastirin.");
+4015:             }
+4016:         } else if (g_prevCompare.minSellByItem.empty()) {
+4017:             uint32_t bestU32 = (bestDiff > 0) ? static_cast<uint32_t>(std::min<int64_t>(bestDiff, UINT32_MAX)) : 0u;
+4018:             std::wstring bestW = Utf8ToWide(FormatCommas(bestU32));
+4019:             swprintf_s(sbuf, L"Adil Fiyat Firsati: %zu esya (Gecmis verisi, %%25+ indirim)  |  En Buyuk Dusus: %s Noah  |  Cift tik: Saticiya Git",
+4020:                 fairCount, bestW.c_str());
+4021:         } else if (g_misRows.empty()) {
+4022:             if (g_prevCompare.slot >= 1) {
+4023:                 swprintf_s(sbuf, L"Slot %d (%s, %zu esya) ile karsilastirildi: %%25+ ve 10K+ Noah ucuzlayan esya yok.",
+4024:                     g_prevCompare.slot, Utf8ToWide(g_prevCompare.savedAt).c_str(), g_prevCompare.minSellByItem.size());
+4025:             } else {
+4026:                 swprintf_s(sbuf, L"Onceki taramaya (%zu esya) gore %%25+ ve 10K+ Noah ucuzlayan yanlis fiyat yok.",
+4027:                     g_prevCompare.minSellByItem.size());
+4028:             }
+4029:         } else {
+4030:             uint32_t bestU32 = (bestDiff > 0) ? static_cast<uint32_t>(std::min<int64_t>(bestDiff, UINT32_MAX)) : 0u;
+4031:             std::wstring bestW = Utf8ToWide(FormatCommas(bestU32));
+4032:             if (g_prevCompare.slot >= 1) {
+4033:                 swprintf_s(sbuf, L"Slot %d (%s): %zu firsat (%zu snap + %zu adil)  |  En Buyuk Dusus: %s Noah  |  Cift tik: Saticiya Git",
+4034:                     g_prevCompare.slot, Utf8ToWide(g_prevCompare.savedAt).c_str(),
+4035:                     g_misRows.size(), snapCount, fairCount, bestW.c_str());
+4036:             } else {
+4037:                 swprintf_s(sbuf, L"Yanlis Fiyat: %zu esya (%zu snap + %zu adil)  |  En Buyuk Dusus: %s Noah  |  Cift tik: Saticiya Git",
+4038:                     g_misRows.size(), snapCount, fairCount, bestW.c_str());
+4039:             }
+4040:         }
+4041:         SetWindowTextW(g_arbSummaryLbl, sbuf);
+4042:     }
+4043: 
+4044:     if (g_misListView) {
+4045:         ListView_SetItemCountEx(g_misListView, static_cast<int>(g_misRows.size()), LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
+4046:         if (hadMisSel) {
+4047:             int oldSel = ListView_GetNextItem(g_misListView, -1, LVNI_SELECTED);
+4048:             int newIdx = -1;
+4049:             for (size_t i = 0; i < g_misRows.size(); ++i) {
+4050:                 if (g_misRows[i].itemId == prevMisItem && g_misRows[i].sellSid == prevMisSid) {
+4051:                     newIdx = static_cast<int>(i);
+4052:                     break;
+4053:                 }
+4054:             }
+4055:             if (newIdx != oldSel) {
+4056:                 if (oldSel >= 0) ListView_SetItemState(g_misListView, oldSel, 0, LVIS_SELECTED | LVIS_FOCUSED);
+4057:                 if (newIdx >= 0) ListView_SetItemState(g_misListView, newIdx, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+4058:             }
+4059:             if (newIdx < 0 && g_activeTab >= 3) {
+4060:                 g_selSellSid = 0;
+4061:                 g_selBuySid = 0;
+4062:             }
+4063:         }
+4064:         InvalidateRect(g_misListView, nullptr, FALSE);
+4065:     }
+4066:     UpdateStatusBar();
+4067: }
+
+===== RebuildActiveTab  (satir 5503 - 5517) =====
+5503: void RebuildActiveTab() {
+5504:     // Active tab's view builder runs last so shared summary label (g_arbSummaryLbl) matches the visible tab
+5505:     if (g_activeTab == kTabArbitrage) {
+5506:         RebuildMispricedView();
+5507:         RebuildArbitrageView();
+5508:     } else if (g_activeTab >= kTabMispriced) {
+5509:         RebuildArbitrageView();
+5510:         RebuildMispricedView();
+5511:     } else {
+5512:         RebuildArbitrageView();
+5513:         RebuildMispricedView();
+5514:         RebuildListView();
+5515:     }
+5516:     g_viewDirty = false;
+5517: }
+
+===== ComputeSnapshotContentHash  (satir 3063 - 3106) =====
+3063: uint64_t ComputeSnapshotContentHash(const MarketSnapshot& snap) {
+3064:     struct CanonMerchant {
+3065:         uint16_t sellerId;
+3066:         uint8_t isBuying;
+3067:         std::vector<MerchantSlot> slots;
+3068:     };
+3069:     std::vector<CanonMerchant> sorted;
+3070:     sorted.reserve(snap.merchants.size());

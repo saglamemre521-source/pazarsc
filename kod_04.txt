@@ -1,0 +1,122 @@
+﻿5491:         if (!isBuy) {
+5492:             g_histStats[sl.itemId].AddSell(sl.price);
+5493:         }
+5494:         char line[160]{};
+5495:         snprintf(line, sizeof(line), "{\"ts\":\"%s\",\"item_id\":%u,\"side\":\"%s\",\"price\":%u}\n",
+5496:             ts.c_str(), sl.itemId, isBuy ? "BUY" : "SELL", sl.price);
+5497:         batch += line;
+5498:     }
+5499:     if (batch.empty() || !g_historyPath[0]) return;
+5500:     EnqueueHistoryAppendAsync(std::move(batch));
+5501: }
+
+===== LoadHistoryFile  (satir 5361 - 5412) =====
+5361: void LoadHistoryFile(const wchar_t* path) {
+5362:     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+5363:         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+5364:     if (h == INVALID_HANDLE_VALUE) return;
+5365:     LARGE_INTEGER fsize{};
+5366:     if (GetFileSizeEx(h, &fsize) && fsize.QuadPart > 0) {
+5367:         constexpr LONGLONG kMaxFullRead = 32LL * 1024LL * 1024LL;
+5368:         constexpr DWORD kTailRead = 8u * 1024u * 1024u;
+5369:         DWORD toRead = 0;
+5370:         bool seekedTail = false;
+5371:         if (fsize.QuadPart < kMaxFullRead) {
+5372:             toRead = static_cast<DWORD>(fsize.QuadPart);
+5373:         } else {
+5374:             LARGE_INTEGER off{};
+5375:             off.QuadPart = fsize.QuadPart - static_cast<LONGLONG>(kTailRead);
+5376:             if (SetFilePointerEx(h, off, nullptr, FILE_BEGIN)) {
+5377:                 toRead = kTailRead;
+5378:                 seekedTail = true;
+5379:             }
+5380:         }
+5381:         if (toRead > 0) {
+5382:             std::string buf(toRead, '\0');
+5383:             DWORD read = 0;
+5384:             if (ReadFile(h, buf.data(), toRead, &read, nullptr) && read > 0) {
+5385:                 size_t pos = 0;
+5386:                 if (seekedTail) {
+5387:                     size_t firstNl = buf.find('\n', 0);
+5388:                     pos = (firstNl != std::string::npos && firstNl < read) ? (firstNl + 1) : read;
+5389:                 } else if (read >= 3 && static_cast<uint8_t>(buf[0]) == 0xEF &&
+5390:                            static_cast<uint8_t>(buf[1]) == 0xBB && static_cast<uint8_t>(buf[2]) == 0xBF) {
+5391:                     pos = 3;
+5392:                 }
+5393:                 while (pos < read) {
+5394:                     size_t nl = buf.find('\n', pos);
+5395:                     if (nl == std::string::npos || nl > read) nl = read;
+5396:                     std::string_view line(buf.data() + pos, nl - pos);
+5397:                     pos = nl + 1;
+5398:                     if (line.find("\"SELL\"") == std::string_view::npos) continue;
+5399:                     size_t pId = line.find("\"item_id\":");
+5400:                     size_t pPr = line.find("\"price\":");
+5401:                     if (pId == std::string_view::npos || pPr == std::string_view::npos) continue;
+5402:                     uint32_t id = strtoul(line.data() + pId + 10, nullptr, 10);
+5403:                     uint32_t pr = strtoul(line.data() + pPr + 8, nullptr, 10);
+5404:                     if (id != 0 && pr > 0) {
+5405:                         g_histStats[id].AddSell(pr);
+5406:                     }
+5407:                 }
+5408:             }
+5409:         }
+5410:     }
+5411:     CloseHandle(h);
+5412: }
+
+===== WriteTextFileAtomic  (satir 2896 - 2913) =====
+2896: bool WriteTextFileAtomic(const wchar_t* targetPath, const std::string& data) {
+2897:     std::wstring tmpPath = std::wstring(targetPath) + L".tmp";
+2898:     HANDLE hf = CreateFileW(tmpPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+2899:     if (hf == INVALID_HANDLE_VALUE) return false;
+2900:     DWORD written = 0;
+2901:     BOOL ok = data.empty() ? TRUE : WriteFile(hf, data.data(), static_cast<DWORD>(data.size()), &written, nullptr);
+2902:     if (ok) ok = FlushFileBuffers(hf);
+2903:     CloseHandle(hf);
+2904:     if (!ok || written != data.size()) {
+2905:         DeleteFileW(tmpPath.c_str());
+2906:         return false;
+2907:     }
+2908:     if (!MoveFileExW(tmpPath.c_str(), targetPath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+2909:         DeleteFileW(tmpPath.c_str());
+2910:         return false;
+2911:     }
+2912:     return true;
+2913: }
+
+===== BuildPazarJsonString  (satir 1645 - 1678) =====
+1645: std::string BuildPazarJsonString() {
+1646:     std::string json;
+1647:     json.reserve(g_merchants.size() * 640 + 64);
+1648:     json = "{\n  \"merchants\": [\n";
+1649:     bool firstM = true;
+1650:     for (const auto& [sid, m] : g_merchants) {
+1651:         if (!m.active || !m.scanned) continue;
+1652:         if (!firstM) json += ",\n";
+1653:         firstM = false;
+1654: 
+1655:         char mHdr[256]{};
+1656:         snprintf(mHdr, sizeof(mHdr),
+1657:             "    {\n      \"seller_id\": \"0x%04X\",\n      \"status\": \"%s\",\n      \"updated_at\": \"%s\",\n      \"slots\": [",
+1658:             sid, JsonEscape(m.status).c_str(), JsonEscape(m.updatedAt).c_str());
+1659:         json += mHdr;
+1660: 
+1661:         bool firstS = true;
+1662:         for (size_t i = 0; i < m.slots.size(); ++i) {
+1663:             const auto& sl = m.slots[i];
+1664:             if (sl.itemId == 0 || sl.count == 0) continue;
+1665:             if (!firstS) json += ",";
+1666:             firstS = false;
+1667:             std::string escName = JsonEscape(ResolveItemName(sl.itemId));
+1668:             char sBuf[192]{};
+1669:             snprintf(sBuf, sizeof(sBuf), "\n        {\"slot\": %zu, \"item_id\": %u, \"name\": \"", i, sl.itemId);
+1670:             json += sBuf;
+1671:             json += escName;
+1672:             snprintf(sBuf, sizeof(sBuf), "\", \"count\": %u, \"durability\": %u, \"price\": %u}",
+1673:                 sl.count, sl.durability, sl.price);
+1674:             json += sBuf;
+1675:         }
+1676:         json += firstS ? "]\n    }" : "\n      ]\n    }";
+1677:     }
+1678:     json += "\n  ]\n}\n";
+

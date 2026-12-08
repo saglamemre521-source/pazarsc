@@ -1,0 +1,189 @@
+﻿KAYNAK: src\main.cpp
+TOPLAM SATIR: 10393
+
+===== LoadItemNamesFile  (satir 1559 - 1615) =====
+1559: void LoadItemNamesFile(const wchar_t* path) {
+1560:     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+1561:         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+1562:     if (h == INVALID_HANDLE_VALUE) return;
+1563:     DWORD size = GetFileSize(h, nullptr);
+1564:     if (size > 0 && size < 16 * 1024 * 1024) {
+1565:         std::string buf(size, '\0');
+1566:         DWORD read = 0;
+1567:         if (ReadFile(h, buf.data(), size, &read, nullptr) && read > 0) {
+1568:             size_t pos = 0;
+1569:             if (read >= 3 && static_cast<uint8_t>(buf[0]) == 0xEF &&
+1570:                 static_cast<uint8_t>(buf[1]) == 0xBB && static_cast<uint8_t>(buf[2]) == 0xBF) {
+1571:                 pos = 3;
+1572:             }
+1573:             while (pos < read) {
+1574:                 size_t nl = buf.find('\n', pos);
+1575:                 if (nl == std::string::npos) nl = read;
+1576:                 std::string line = buf.substr(pos, nl - pos);
+1577:                 pos = nl + 1;
+1578:                 while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) {
+1579:                     line.pop_back();
+1580:                 }
+1581:                 if (line.empty() || line[0] == '#' || line[0] == ';') continue;
+1582:                 size_t eq = line.find('=');
+1583:                 if (eq == std::string::npos) continue;
+1584:                 uint32_t id = strtoul(line.substr(0, eq).c_str(), nullptr, 10);
+1585:                 std::string val = line.substr(eq + 1);
+1586:                 size_t first = val.find_first_not_of(" \t");
+1587:                 if (first != std::string::npos) val = val.substr(first);
+1588:                 if (id != 0 && !val.empty()) {
+1589:                     g_itemNames[id] = val;
+1590:                     std::string base = val;
+1591:                     size_t pPos = base.rfind("(+");
+1592:                     if (pPos != std::string::npos && pPos > 0) {
+1593:                         while (pPos > 0 && base[pPos - 1] == ' ') --pPos;
+1594:                         base.resize(pPos);
+1595:                     }
+1596:                     if (!base.empty()) {
+1597:                         if (g_baseItemNames100.find(id / 100) == g_baseItemNames100.end()) {
+1598:                             g_baseItemNames100[id / 100] = base;
+1599:                         }
+1600:                         if (g_baseItemNames1000.find(id / 1000) == g_baseItemNames1000.end()) {
+1601:                             g_baseItemNames1000[id / 1000] = base;
+1602:                         }
+1603:                         if (((id / 10000) % 10) == 1 && (id / 1000) >= 10) {
+1604:                             uint32_t normKey = (id / 1000) - 10;
+1605:                             if (g_baseItemNames1000.find(normKey) == g_baseItemNames1000.end()) {
+1606:                                 g_baseItemNames1000[normKey] = base;
+1607:                             }
+1608:                         }
+1609:                     }
+1610:                 }
+1611:             }
+1612:         }
+1613:     }
+1614:     CloseHandle(h);
+1615: }
+
+===== ResolveItemName  (satir 1617 - 1643) =====
+1617: std::string ResolveItemName(uint32_t itemId) {
+1618:     if (itemId == 0) return "";
+1619:     auto it = g_itemNames.find(itemId);
+1620:     if (it != g_itemNames.end() && !it->second.empty()) return it->second;
+1621:     auto b100 = g_baseItemNames100.find(itemId / 100);
+1622:     if (b100 != g_baseItemNames100.end() && !b100->second.empty()) {
+1623:         uint32_t rem = itemId % 100;
+1624:         return b100->second + (rem > 0 ? ("(+" + std::to_string(rem) + "?)") : "");
+1625:     }
+1626:     auto b1000 = g_baseItemNames1000.find(itemId / 1000);
+1627:     if (b1000 != g_baseItemNames1000.end() && !b1000->second.empty()) {
+1628:         return b1000->second + " [#" + std::to_string(itemId % 1000) + "]";
+1629:     }
+1630:     if (((itemId / 10000) % 10) == 1 && (itemId / 1000) >= 10) {
+1631:         auto reb10 = g_baseItemNames1000.find((itemId / 1000) - 10);
+1632:         if (reb10 != g_baseItemNames1000.end() && !reb10->second.empty()) {
+1633:             return reb10->second + " (Reb #" + std::to_string(itemId % 1000) + ")";
+1634:         }
+1635:     }
+1636:     if ((itemId / 1000) > 1) {
+1637:         auto reb1 = g_baseItemNames1000.find((itemId / 1000) - 1);
+1638:         if (reb1 != g_baseItemNames1000.end() && !reb1->second.empty()) {
+1639:             return reb1->second + " (Reb #" + std::to_string(itemId % 1000) + ")";
+1640:         }
+1641:     }
+1642:     return "Item#" + std::to_string(itemId);
+1643: }
+
+===== ExtractItemGroupDisplay  (satir 3419 - 3435) =====
+3419: std::string ExtractItemGroupDisplay(uint32_t itemId, const std::string& resolvedName) {
+3420:     std::string base = resolvedName;
+3421:     for (const char* marker : { " (Adil)", "(+", " (Reb", " [#" }) {
+3422:         size_t pos = base.find(marker);
+3423:         if (pos != std::string::npos && pos > 0) {
+3424:             base.resize(pos);
+3425:         }
+3426:     }
+3427:     while (!base.empty() && (base.back() == ' ' || base.back() == '\t')) base.pop_back();
+3428:     size_t first = base.find_first_not_of(" \t");
+3429:     if (first != std::string::npos && first > 0) base = base.substr(first);
+3430:     if (base.empty() || base.rfind("Item#", 0) == 0) {
+3431:         if (itemId == 0) return std::string();
+3432:         return "idgroup:" + std::to_string(itemId / 1000u);
+3433:     }
+3434:     return base;
+3435: }
+
+===== IsMispricedItemIgnored  (satir 3461 - 3482) =====
+3461: bool IsMispricedItemIgnored(uint32_t itemId, const std::string& resolvedName) {
+3462:     if (g_misIgnoredGroups.empty()) return false;
+3463:     char idKey[32]{};
+3464:     snprintf(idKey, sizeof(idKey), "id:%u", itemId);
+3465:     if (g_misIgnoredSet.count(idKey)) return true;
+3466:     std::string grp = ExtractItemGroupKey(itemId, resolvedName);
+3467:     if (!grp.empty() && g_misIgnoredSet.count(grp)) return true;
+3468: 
+3469:     std::string lowerName;
+3470:     bool builtLower = false;
+3471:     for (const auto& entry : g_misIgnoredGroups) {
+3472:         if (entry.find('*') != std::string::npos) {
+3473:             if (!builtLower) {
+3474:                 lowerName = resolvedName;
+3475:                 for (char& c : lowerName) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+3476:                 builtLower = true;
+3477:             }
+3478:             if (MatchWildcardGlob(entry, lowerName)) return true;
+3479:         }
+3480:     }
+3481:     return false;
+3482: }
+
+===== RebuildMispricedView  (satir 3866 - 4067) =====
+3866: void RebuildMispricedView() {
+3867:     uint32_t prevMisItem = 0;
+3868:     uint16_t prevMisSid = 0;
+3869:     bool hadMisSel = false;
+3870:     if (g_misListView) {
+3871:         int sel = ListView_GetNextItem(g_misListView, -1, LVNI_SELECTED);
+3872:         if (sel >= 0 && sel < static_cast<int>(g_misRows.size())) {
+3873:             prevMisItem = g_misRows[static_cast<size_t>(sel)].itemId;
+3874:             prevMisSid = g_misRows[static_cast<size_t>(sel)].sellSid;
+3875:             hadMisSel = true;
+3876:         }
+3877:     }
+3878:     wchar_t searchW[128]{};
+3879:     GetWindowTextW(g_searchEdit, searchW, 128);
+3880:     std::string searchLower = WideToUtf8(searchW);
+3881:     for (char& c : searchLower) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+3882: 
+3883:     struct CurMin {
+3884:         uint32_t price = UINT32_MAX;
+3885:         uint16_t sid = 0;
+3886:         std::string label;
+3887:     };
+3888:     std::unordered_map<uint32_t, CurMin> curMins;
+3889:     for (const auto& [sid, m] : g_merchants) {
+3890:         if (!m.active || !m.scanned || m.isBuying) continue;
+3891:         char sidStr[16]{};
+3892:         snprintf(sidStr, sizeof(sidStr), "0x%04X", sid);
+3893:         std::string label = m.sellerName.empty() ? std::string(sidStr) : (m.sellerName + " (" + sidStr + ")");
+3894:         if (g_hasMyPos && m.hasPos) {
+3895:             char dbuf[24]{};
+3896:             snprintf(dbuf, sizeof(dbuf), " [%.0fm]", sqrt(static_cast<double>(SellerDistSq(m))) / 10.0);
+3897:             label += dbuf;
+3898:         }
+3899:         for (const auto& sl : m.slots) {
+3900:             if (sl.itemId == 0 || sl.price == 0 || sl.count == 0) continue;
+3901:             auto& cm = curMins[sl.itemId];
+3902:             if (sl.price < cm.price) {
+3903:                 cm.price = sl.price;
+3904:                 cm.sid = sid;
+3905:                 cm.label = label;
+3906:             }
+3907:         }
+3908:     }
+3909: 
+3910:     g_misRows.clear();
+3911:     uint64_t nowGlowTick = GetTickCount64();
+3912:     std::unordered_set<uint64_t> activeMisKeys;
+3913:     if (!g_prevCompare.minSellByItem.empty()) {
+3914:         activeMisKeys.reserve(curMins.size());
+3915:         for (const auto& [itemId, cm] : curMins) {
+3916:             auto pit = g_prevCompare.minSellByItem.find(itemId);
+3917:             if (pit == g_prevCompare.minSellByItem.end()) continue;
+3918:             uint32_t prevP = pit->second;
+3919:             if (prevP <= cm.price) continue;

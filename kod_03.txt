@@ -1,0 +1,186 @@
+﻿3071:     for (const auto& m : snap.merchants) {
+3072:         CanonMerchant cm;
+3073:         cm.sellerId = m.sellerId;
+3074:         cm.isBuying = m.isBuying ? 1 : 0;
+3075:         for (const auto& sl : m.slots) {
+3076:             if (sl.itemId == 0 || sl.price == 0 || sl.count == 0) continue;
+3077:             cm.slots.push_back(sl);
+3078:         }
+3079:         if (cm.slots.empty()) continue;
+3080:         std::sort(cm.slots.begin(), cm.slots.end(), [](const MerchantSlot& a, const MerchantSlot& b) {
+3081:             if (a.itemId != b.itemId) return a.itemId < b.itemId;
+3082:             if (a.count != b.count) return a.count < b.count;
+3083:             return a.price < b.price;
+3084:         });
+3085:         sorted.push_back(std::move(cm));
+3086:     }
+3087:     std::sort(sorted.begin(), sorted.end(), [](const CanonMerchant& a, const CanonMerchant& b) {
+3088:         if (a.sellerId != b.sellerId) return a.sellerId < b.sellerId;
+3089:         return a.isBuying < b.isBuying;
+3090:     });
+3091:     uint64_t h = 14695981039346656037ULL;
+3092:     uint32_t mCount = static_cast<uint32_t>(sorted.size());
+3093:     Fnv1aMixBytes(h, &mCount, sizeof(mCount));
+3094:     for (const auto& cm : sorted) {
+3095:         Fnv1aMixBytes(h, &cm.sellerId, sizeof(cm.sellerId));
+3096:         Fnv1aMixBytes(h, &cm.isBuying, sizeof(cm.isBuying));
+3097:         uint32_t sCount = static_cast<uint32_t>(cm.slots.size());
+3098:         Fnv1aMixBytes(h, &sCount, sizeof(sCount));
+3099:         for (const auto& sl : cm.slots) {
+3100:             Fnv1aMixBytes(h, &sl.itemId, sizeof(sl.itemId));
+3101:             Fnv1aMixBytes(h, &sl.count, sizeof(sl.count));
+3102:             Fnv1aMixBytes(h, &sl.price, sizeof(sl.price));
+3103:         }
+3104:     }
+3105:     return h;
+3106: }
+
+===== SerializeMarketSnapshot  (satir 3108 - 3136) =====
+3108: std::string SerializeMarketSnapshot(const MarketSnapshot& snap) {
+3109:     std::string out;
+3110:     out.reserve(snap.merchants.size() * 1024 + 256);
+3111:     out += "{\n";
+3112:     char hdr[256]{};
+3113:     snprintf(hdr, sizeof(hdr),
+3114:         "  \"version\": %d,\n  \"slot\": %d,\n  \"seq\": %llu,\n  \"content_hash\": %llu,\n  \"saved_at\": \"%s\",\n  \"merchants\": [\n",
+3115:         snap.version, snap.slot, static_cast<unsigned long long>(snap.seq),
+3116:         static_cast<unsigned long long>(snap.contentHash), JsonEscape(snap.savedAt).c_str());
+3117:     out += hdr;
+3118:     for (size_t mi = 0; mi < snap.merchants.size(); ++mi) {
+3119:         const auto& m = snap.merchants[mi];
+3120:         char mhdr[1024]{};
+3121:         snprintf(mhdr, sizeof(mhdr),
+3122:             "    {\"seller_id\": %u, \"seller_name\": \"%s\", \"is_buying\": %s, \"has_pos\": %s, \"pos_x\": %u, \"pos_z\": %u, \"status\": \"%s\", \"updated_at\": \"%s\", \"slots\": [",
+3123:             m.sellerId, JsonEscape(m.sellerName).c_str(), m.isBuying ? "true" : "false",
+3124:             m.hasPos ? "true" : "false", m.posX, m.posZ,
+3125:             JsonEscape(m.status).c_str(), JsonEscape(m.updatedAt).c_str());
+3126:         out += mhdr;
+3127:         for (size_t si = 0; si < m.slots.size(); ++si) {
+3128:             const auto& sl = m.slots[si];
+3129:             char sb[128]{};
+3130:             snprintf(sb, sizeof(sb), "%s{\"item_id\": %u, \"count\": %u, \"durability\": %u, \"price\": %u}",
+3131:                 (si > 0 ? ", " : ""), sl.itemId, sl.count, sl.durability, sl.price);
+3132:             out += sb;
+3133:         }
+3134:         out += (mi + 1 < snap.merchants.size()) ? "]},\n" : "]}\n";
+3135:     }
+3136:     out += "  ]\n}\n";
+
+===== SaveSnapshotMeta  (satir 3278 - 3289) =====
+3278: bool SaveSnapshotMeta() {
+3279:     wchar_t path[MAX_PATH]{};
+3280:     GetSnapMetaPath(path, MAX_PATH);
+3281:     char buf[320]{};
+3282:     snprintf(buf, sizeof(buf),
+3283:         "{\"version\":1,\"last_slot\":%d,\"next_slot\":%d,\"seq\":%llu,\"content_hash\":%llu,\"last_saved_at\":\"%s\"}\n",
+3284:         g_snapMeta.lastSlot, g_snapMeta.nextSlot,
+3285:         static_cast<unsigned long long>(g_snapMeta.seq),
+3286:         static_cast<unsigned long long>(g_snapMeta.contentHash),
+3287:         JsonEscape(g_snapMeta.lastSavedAt).c_str());
+3288:     return WriteTextFileAtomic(path, buf);
+3289: }
+
+===== HandleSnapshotSaveClick  (satir 3574 - 3663) =====
+3574: bool HandleSnapshotSaveClick(HWND hwnd, bool showAlert = true) {
+3575:     MarketSnapshot curSnap;
+3576:     curSnap.version = 1;
+3577:     curSnap.savedAt = NowDateTimeString();
+3578:     for (const auto& [sid, m] : g_merchants) {
+3579:         if (!m.active || !m.scanned) continue;
+3580:         SnapshotMerchant sm;
+3581:         sm.sellerId = sid;
+3582:         sm.sellerName = m.sellerName;
+3583:         sm.isBuying = m.isBuying;
+3584:         sm.hasPos = m.hasPos;
+3585:         sm.posX = m.posX;
+3586:         sm.posZ = m.posZ;
+3587:         sm.status = m.status;
+3588:         sm.updatedAt = m.updatedAt;
+3589:         for (const auto& sl : m.slots) {
+3590:             if (sl.itemId == 0 || sl.price == 0 || sl.count == 0) continue;
+3591:             sm.slots.push_back(sl);
+3592:             curSnap.totalItemCount++;
+3593:             if (!sm.isBuying) {
+3594:                 auto it = curSnap.minSellByItem.find(sl.itemId);
+3595:                 if (it == curSnap.minSellByItem.end() || sl.price < it->second) {
+3596:                     curSnap.minSellByItem[sl.itemId] = sl.price;
+3597:                 }
+3598:             }
+3599:         }
+3600:         if (!sm.slots.empty()) curSnap.merchants.push_back(std::move(sm));
+3601:     }
+3602:     if (curSnap.merchants.empty() || curSnap.totalItemCount == 0) {
+3603:         if (g_lblMisSlot) SetWindowTextW(g_lblMisSlot, L"Hata: Kaydedilecek taranmis pazar verisi yok.");
+3604:         if (showAlert && !g_isTestPipeMode) {
+3605:             MessageBoxW(hwnd, L"Kaydedilecek taranmis pazar verisi yok.", L"Kaydet & Karsilastir", MB_OK | MB_ICONINFORMATION);
+3606:         }
+3607:         return false;
+3608:     }
+3609: 
+3610:     curSnap.contentHash = ComputeSnapshotContentHash(curSnap);
+3611: 
+3612:     int targetSlot = (g_snapMeta.nextSlot >= 1 && g_snapMeta.nextSlot <= 2) ? g_snapMeta.nextSlot : 1;
+3613:     int prevSlot = (g_snapMeta.lastSlot >= 1 && g_snapMeta.lastSlot <= 2) ? g_snapMeta.lastSlot : 0;
+3614: 
+3615:     MarketSnapshot prevSnap;
+3616:     bool hasPrev = (prevSlot != 0) && LoadMarketSnapshotSlot(prevSlot, prevSnap);
+3617: 
+3618:     if (hasPrev) {
+3619:         uint64_t prevHash = (prevSnap.contentHash != 0) ? prevSnap.contentHash : ComputeSnapshotContentHash(prevSnap);
+3620:         if (prevHash != 0 && curSnap.contentHash == prevHash) {
+3621:             const wchar_t* dupMsg = L"Hata: Bu tarama zaten son kayitla ayni! Ayni JSON dosyasi tekrar kaydedilmedi.";
+3622:             if (g_lblMisSlot) SetWindowTextW(g_lblMisSlot, dupMsg);
+3623:             if (g_arbSummaryLbl && g_activeTab == kTabMispriced) SetWindowTextW(g_arbSummaryLbl, dupMsg);
+3624:             MessageBeep(MB_ICONHAND);
+3625:             if (showAlert && !g_isTestPipeMode) {
+3626:                 MessageBoxW(hwnd, dupMsg, L"Hata - Ayni Kayit", MB_OK | MB_ICONERROR);
+3627:             }
+3628:             return false;
+3629:         }
+3630:     }
+3631: 
+3632:     curSnap.slot = targetSlot;
+3633:     curSnap.seq = g_snapMeta.seq + 1;
+3634:     wchar_t slotPath[MAX_PATH]{};
+3635:     GetSnapSlotPath(targetSlot, slotPath, MAX_PATH);
+3636:     if (!WriteTextFileAtomic(slotPath, SerializeMarketSnapshot(curSnap))) {
+3637:         if (showAlert && !g_isTestPipeMode) {
+3638:             MessageBoxW(hwnd, L"Snapshot JSON dosyasi yazilamadi!", L"Hata", MB_OK | MB_ICONERROR);
+3639:         }
+3640:         return false;
+3641:     }
+3642: 
+3643:     g_snapMeta.lastSlot = targetSlot;
+3644:     g_snapMeta.nextSlot = (targetSlot % 2) + 1;
+3645:     g_snapMeta.seq = curSnap.seq;
+3646:     g_snapMeta.contentHash = curSnap.contentHash;
+3647:     g_snapMeta.lastSavedAt = curSnap.savedAt;
+3648:     SaveSnapshotMeta();
+3649: 
+3650:     if (hasPrev) {
+3651:         g_prevCompare.source = PrevCompareSource::SnapshotSave;
+3652:         g_prevCompare.slot = prevSnap.slot;
+3653:         g_prevCompare.seq = prevSnap.seq;
+3654:         g_prevCompare.savedAt = prevSnap.savedAt;
+3655:         g_prevCompare.minSellByItem = std::move(prevSnap.minSellByItem);
+3656:     } else {
+3657:         g_prevCompare = PrevCompareState{};
+3658:     }
+3659:     g_misFirstSeen.clear();
+3660:     UpdateMisSlotLabel();
+3661:     RebuildMispricedView();
+3662:     return true;
+3663: }
+
+===== RecordHistorySlots  (satir 5480 - 5501) =====
+5480: void RecordHistorySlots(uint16_t sid, bool isBuy, const std::vector<MerchantSlot>& slots) {
+5481:     if (g_histSeenSession.size() > 100000) g_histSeenSession.clear();
+5482:     std::string batch;
+5483:     std::string ts = NowTimestamp();
+5484:     for (const auto& sl : slots) {
+5485:         if (sl.itemId == 0 || sl.price == 0 || sl.count == 0) continue;
+5486:         uint64_t sig = (static_cast<uint64_t>(sl.itemId) << 32)
+5487:             ^ (static_cast<uint64_t>(sl.price) * 0x9E3779B97F4A7C15ULL)
+5488:             ^ (static_cast<uint64_t>(sid) * 0xBF58476D1CE4E5B9ULL)
+5489:             ^ (isBuy ? 1ULL : 0ULL);
+5490:         if (!g_histSeenSession.insert(sig).second) continue;
