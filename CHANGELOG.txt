@@ -1,0 +1,174 @@
+Ko4FunPazarSC — Degisiklik ve Dogrulama Kaydi
+
+[MSVC Durumu]
+Bu surum gercek MSVC/cl.exe ile derlenmemistir. Linux ortaminda statik kaynak analizi ve yardimci testler yapilmistir. Nihai derleme Windows uzerinde build.bat ile yapilmalidir.
+
+=====================================================================
+0A. v4 Otomatik Yuruyus Duzeltmeleri (Ko4FunPazarSC_fixed_v4)
+=====================================================================
+- Merchant gercek mesafesi <=40 raw oldugunda pazar acma kontrolu (ham g_myX/g_myZ ile g_oppGoalX/g_oppGoalZ arasinda std::hypot) waypoint tamamlamadan ONCE calisiyor; eski dead-reckoning (goalDistEst <= 36 && goalDistReal <= 55) kisayolu kaldirildi.
+- Final approach waypoint tamamlanip (<=10 raw veya rota bos) gercek merchant mesafesi hala >40 raw ise yuruyus artik basari sayilmiyor, OpenMerchantInGame cagrilmiyor.
+- En fazla uc guvenli approach replan uygulanir (`kOpportunityFinalMaxReplans = 3`, `kOpportunityFinalReplanCooldownMs = 350` ms); her replan oncesi tum W/A/S/D tuslari birakilir ve onceki approach point'ten kacinarak alternatif aci/yaricap tercih edilir.
+- Uc basarisiz replan sonrasinda hedef failure olarak bitirilir (`OPP_FINAL_FAILED`, tum tuslar birakilir, `Saticiya yaklasilamadi: SID 0x%04X` mesaji yazilir, pazar acilmis/tamamlanmis sayilmaz).
+- `SelectLookaheadPoint` icinde gecilmis ilk node'un (`passedDot > 0`, `t > 0`, `lateralDist <= 45.0` raw) 180 derece sahte kose / corner brake uretmesi `EvaluatePassedNode` ile duzeltildi; karakter gerideki node'a dondurulmeden ileri lookahead secilir.
+- Waypoint arrival/pass kontrolu (`AdvanceIntermediateWaypoints`) steering donus kararindan ONCE yapiliyor; g_walkPathIdx hicbir zaman geriye gitmiyor; `steerDist <= arriveR` iken gereksiz TurnInPlace baslatilmiyor.
+- Post-turn settle mekanizmasi guclendirildi (`kPostTurnMinSettleMs = 160` ms, `kPostTurnMaxSettleMs = 450` ms, yeni 06 heading dogrulamasi `g_walkGot06AfterTurn`, isaret degisiminde 0.60x sonumleme).
+- `--diag` tanilama loglari eklendi: `OPP_IN_RANGE_OPEN`, `OPP_FINAL_REPLAN`, `OPP_FINAL_FAILED`, `LOOKAHEAD_PASSED_NODE` (ayni index icin tekil/throttled).
+- Normal Oto-Tur 28/34 raw toleranslari, ScanningHere/BubbleWait ve dinamik sapma davranisi korunuyor.
+- 4500 ms stall esigi korunuyor (`walkcfg::kStuckWindowMs = 1200` baglanmadi).
+- Adil Fiyat Motoruna, 06/22/68 paket formatlarina ve JSON/snapshot/history semalarina dokunulmadi.
+- Statik/yardimci test sonuclari (g++ -std=c++20 -Wall -Wextra -Wsign-compare -Werror):
+  * Test A (Merchant 1000,1000 / App 1028,1000 / Player 1038,1000 -> dist=38): GECTI (aninda acma, final node pesine dusmedi)
+  * Test B (Merchant 1000,1000 / Player 1060,1000 -> dist=60): GECTI (basari saymadi, final approach'ta 350ms cooldown'lu replan yapti)
+  * Test C (3 replan sonrasi merchant >40): GECTI (OPP_FINAL_FAILED, tuslar birakildi, basari sayilmadi)
+  * Test D (path[0]=100,100 -> path[1]=200,100, Player=130,100): GECTI (180 deg sahte kose olusmadi, ileri lookahead secildi)
+  * Test E (ayni segment, lateral=100 raw > 45 raw): GECTI (node yanlis sekilde gecilmis sayilmadi)
+  * Test F (Normal Oto-Tur 28/34 raw toleranslari, Opp final=10 raw): GECTI
+- Bu surum gercek MSVC/cl.exe ile derlenmemistir. Nihai derleme Windows uzerinde build.bat ile yapilmalidir.
+
+=====================================================================
+0. v2 Entegrasyon Duzeltmeleri (Ko4FunPazarSC_fixed_v2)
+=====================================================================
+- Merchant yaklasma araligi 20-28 raw yapildi (`walkcfg::kApproachMinDistRaw = 20.0`, `walkcfg::kApproachMaxDistRaw = 28.0`).
+- Final opportunity waypoint toleransi 10 raw yapildi (`TIMER_WALK` icinde `g_tourPhase == TourPhase::WalkingToOpportunity && isFinalNode ? 10.0 : (isFinalNode ? 28.0 : 34.0)`).
+- Matematiksel ust sinir: 28 + 10 = 38 raw, pazar acma menzili 40 raw (<=40 raw menzilinin icinde kalir).
+- Normal Oto-Tur waypoint toleranslari (28 / 34 raw) degistirilmedi.
+- Gercek varis ve pazar acma kontrolu gercek merchant konumu (`g_oppGoalX` / `g_oppGoalZ`, <=40 raw) uzerinden calismaya devam eder; final approach waypoint'e <=10 raw varildiginda merchant hala >40 raw ise yuruyus bitti sayilmaz, guvenli replan yapilir. 1E snap replan yolu da approach point ile uyumlu hale getirildi.
+- `bestDiff` (`int64_t`) `AppendFairDeals` sonrasinda, `g_misFirstSeen` temizligi ve ozet isleminden once final `g_misRows` uzerinden yeniden hesaplanir (signed/unsigned uyarisi yok; negatif diff ozete girmez; snapshot yokken yalnizca Adil firsatlarda "0 Noah" gostermez).
+- Bu surum hala gercek MSVC/cl.exe ile derlenmedi.
+
+=====================================================================
+1. Uygulanan kritik duzeltmeler
+=====================================================================
+- Hardcoded C:\Users\... yollari kaldirildi:
+  * MoradonNavMap::LoadDefault artik su sirayla arar:
+    1) exeDir\modified_map.png
+    2) exeDir\..\modified_map.png
+    3) %APPDATA%\Ko4FunPazarSC\modified_map.png
+    4) %LOCALAPPDATA%\Ko4FunPazarSC\modified_map.png
+  * Item_Names.txt yuklemesi exeDir, exeDir\.. ve %APPDATA%/%LOCALAPPDATA%\Ko4FunPazarSC yollarini kullanacak sekilde guncellendi.
+- ParseUserRecordPos sinir kontrolleri sertlestirildi: nullptr kontrolu, cikis degerlerinin sifirlanmasi, tasma-guvenli nlen/clen ve posOff+4 dogrulamasi eklendi.
+- 0x16 paket dongusune `adv == 0 || adv > remaining` korumasi eklendi.
+- SendPipeHex oncelikli kuyruk tahliyesi duzeltildi: kuyruk tamamen kapanis (68 08 / 68 27) paketleriyle doluysa baska bir oncelikli komutun kapanis paketini silmesi engellendi; ayni kapanis paketi kuyrukta zaten varsa tekrar tahliye yapilmiyor.
+- NextJitterMs icindeki RNG state'i `thread_local` yapildi ve `GetCurrentThreadId()` ile tohumlandi.
+- ProcessPipeRxBytes icin `g_pipeRxOverflowCount` atomik sayaci, `EnqueueDiagLine` uzerinden `PIPE_RX_OVERFLOW` tanilama kaydi ve durum cubugunda `RX-Ovf` gostergesi eklendi.
+- LoadHistoryWithBackup (+ AreHistoryFilesLikelyDuplicate) eklendi: `.1` yedek dosyasi yalnizca ana dosyayla ayni/kopya olmadigi (volume/file index + boyut ve bas/son 4 KB karsilastirmasi) dogrulandiginda ana dosyadan once yuklenir; duplicate riski engellendi.
+- Odak kaybi, StopWalking, StopTour ve WM_DESTROY sirasinda `ReleaseAllWalkKeys(true)` ile tum W/S/A/D tuslarinin zorunlu birakilmasi saglandi.
+
+=====================================================================
+2. Adil Fiyat Motoru
+=====================================================================
+- `namespace faircfg`, `FairStat`, `IsFairDealRow`, `ComputeFairStat` ve `AppendFairDeals` eklendi.
+- `fairCache` ile her `itemId` icin `ComputeFairStat` tek sefer hesaplanir.
+- `AppendFairDeals` icinde arama filtresi (`searchLower`), iki parametreli ignore/grup gizleme (`IsMispricedItemIgnored(sl.itemId, displayName)`) ve deterministik siralama (fark desc, indirim % desc, itemId asc) sonrasinda `kMaxFairRows` (400) siniri uygulanir.
+- `ExtractItemGroupDisplay` icinde `" (Adil)"` eki temizlenir; boylece sag tik / grup gizleme Adil Fiyat satirlarinda da temiz grup anahtari uretir.
+- `RebuildMispricedView` icinde tam sira korundu:
+  1) searchLower hesaplama
+  2) Snapshot tabanli g_misRows uretimi
+  3) AppendFairDeals(g_misRows, g_misFirstSeen, activeMisKeys, searchLower, nowGlowTick)
+  4) Final g_misRows uzerinden activeMisKeys senkronizasyonu
+  5) activeMisKeys temelinde g_misFirstSeen temizligi
+  6) Genel siralama (std::sort)
+  7) Ozet satiri (snapshot bosken Adil Fiyat ozeti dahil; fairCount / snapCount ayrimiyla)
+  8) ListView_SetItemCountEx
+- `IDC_MIS_LISTVIEW` `NM_CUSTOMDRAW` icinde `IsFairDealRow` kullanilarak Adil Fiyat satirlari ayri arka plan tonu (RGB(215, 238, 255)) ile ayrildi.
+- `firstSeenTick` davranisi: ayni `itemId + sellSid` gorunmeye devam ettikce ilk tick korunur; satir kaybolup tekrar geldiginde `g_misFirstSeen` temizlenmis oldugu icin yeni tick alir.
+
+=====================================================================
+3. Otomatik yurume degisiklikleri
+=====================================================================
+- `namespace walkcfg`, `FindMerchantApproachPoint`, `DecimateWalkPath` ve `SelectLookaheadPoint` eklendi; `WrapPi` erken konuma tasindi.
+- `MoradonNavMap` bir `struct` oldugu ve `private:`/`protected:` bolumu bulunmadigi icin `MoradonNavMap::W`, `MoradonNavMap::H`, `MoradonNavMap::WorldToGrid`, `g_navMap.walk`, `red`, `basePenalty`, `StuckPenaltyAt` ve `IsLineClearSafe` uyelerinin tamami public erisimlidir.
+- `g_oppGoalX` / `g_oppGoalZ` gercek merchant koordinati olarak korundu (15 raw hareket algilamasi ve <=40 raw pazar acma menzili bozulmadi).
+- `FindMerchantApproachPoint` tum planlama yollarina baglandi:
+  * Ilk plan (`StartWalkToSeller`)
+  * Merchant 15+ raw hareket ettiginde yeniden planlama (`TIMER_WALK`)
+  * Bos rota fallback ve son dugumde `g_walkPath.back()` korunumu (`TIMER_WALK`)
+  * Recovery tamamlandiginda ve stuck aninda yeniden planlama (`TIMER_WALK`)
+- `PlanWalkPath` icinde `DecimateWalkPath(g_walkPath)` baglandi.
+- `TIMER_WALK` icinde `SelectLookaheadPoint` baglandi.
+- `RecordStuckPoint` icinde `IsRouteNearStuck(rc.path)` ve mevcut `(py, px)` cevresi dahil gecersiz onbellek rotalari temizlendi.
+- Mevcut `4500` ms stall/recovery esigine DOKUNULMADI (`if (now - g_walkLastProgressTick >= 4500)` aynen korundu). `walkcfg::kStuckWindowMs` (1200 ms) ileride eklenecek gelismis StuckDetector icin ayrildi.
+
+=====================================================================
+4. Degistirilen fonksiyonlar
+=====================================================================
+- MoradonNavMap::LoadDefault
+- MoradonNavMap::RecordStuckPoint
+- FindMerchantApproachPoint (yeni), DecimateWalkPath (yeni), SelectLookaheadPoint (yeni), WrapPi (tasindi)
+- PlanWalkPath
+- NextJitterMs
+- ParseUserRecordPos
+- EnqueueDiagLine (yeni), LogScanDiagReply
+- SendPipeHex
+- FlushStatusBarNow
+- ExtractItemGroupDisplay
+- IsFairDealRow (yeni), ComputeFairStat (yeni), AppendFairDeals (yeni)
+- RebuildMispricedView
+- ReleaseAllWalkKeys, StopWalking, StopTour
+- StartWalkToSeller
+- AreHistoryFilesLikelyDuplicate (yeni), LoadHistoryWithBackup (yeni)
+- HandlePipeEvent (0x16 dongusu)
+- ProcessPipeRxBytes
+- WndProc (IDC_MIS_LISTVIEW NM_CUSTOMDRAW, TIMER_WALK, WM_DESTROY)
+- wWinMain
+
+=====================================================================
+5. Statik olarak yapilan kontroller
+=====================================================================
+- C:\Users\ eslesmesi: 0 (DOGRULANDI)
+- ComputeFairStat tanim / cagri sayisi: 1 tanim, 1 cagri (DOGRULANDI)
+- AppendFairDeals tanim / cagri sayisi: 1 tanim, 1 cagri (DOGRULANDI)
+- IsFairDealRow tanim / cagri sayisi: 1 tanim, 3 cagri (DOGRULANDI)
+- FindMerchantApproachPoint tanim / cagri sayisi: 1 tanim, 7 cagri (DOGRULANDI)
+- DecimateWalkPath tanim / cagri sayisi: 1 tanim, 1 cagri (DOGRULANDI)
+- SelectLookaheadPoint tanim / cagri sayisi: 1 tanim, 1 cagri (DOGRULANDI)
+- IsMispricedItemIgnored( tum eslesmeler (tamami 2 parametreli imzada):
+    * Satir 2930: bool IsMispricedItemIgnored(uint32_t itemId, const std::string& resolvedName) {
+    * Satir 3257: if (IsMispricedItemIgnored(sl.itemId, displayName)) continue;
+    * Satir 3398: if (IsMispricedItemIgnored(itemId, name)) continue;
+- RebuildMispricedView islem sirasi ve degiskenler (activeMisKeys, searchLower, nowGlowTick, bestDiff, fairCount, snapCount): DOGRULANDI
+- `0.45 * volPenalty` ifadesinde `*` operatoru: MEVCUT (DOGRULANDI)
+- `r.diff` hesabinda `-` cikarma operatoru: MEVCUT (DOGRULANDI)
+- `kMaxFairRows` deterministik siralama sonrasinda uygulanmasi: DOGRULANDI
+- `4500` ms stall esiginin korunmasi: DOGRULANDI (1200 ms'ye indirilmedi)
+- Paket formatlari ("22 %02X %02X 01", "68 08", "68 27", "68 %02X %02X %02X", "06 ..."): DEGISMEDIGI DOGRULANDI
+- JSON ve snapshot dosya semalari: DEGISMEDIGI DOGRULANDI
+- Parantez dengesi (`{` / `}`): 0 (DOGRULANDI)
+- Linux `g++ -std=c++20 -O2 -Wall -Wextra -Werror` yardimci birim testleri (FairStat, IsFairDealRow, ExtractItemGroupDisplay, ParseUserRecordPos sinirlari, firstSeen kalicilik/tekrar gorunme, SelectLookaheadPoint): GECTI
+- Final main.cpp uzerinde 3 hedef arama sonucu (arriveR, kApproach*, bestDiff):
+  * "arriveR" gecen tum satirlar ve degerleri:
+    - Satir 8554-8556: double arriveR = (g_tourPhase == TourPhase::WalkingToOpportunity && isFinalNode) ? 10.0 : (isFinalNode ? 28.0 : 34.0); (Degerler: final opportunity = 10.0, normal final = 28.0, ara dugum = 34.0)
+    - Satir 8558: bool onCourseToHit = (fabs(err) < 0.70 && missDist <= arriveR * 0.85);
+  * "kApproachMinDistRaw" ve "kApproachMaxDistRaw" tanimlari:
+    - Satir 46: constexpr double   kApproachMinDistRaw   = 20.0;
+    - Satir 47: constexpr double   kApproachMaxDistRaw   = 28.0;
+    (Kullanim -> Satir 1021: walkcfg::kApproachMinDistRaw, walkcfg::kApproachMaxDistRaw)
+  * "bestDiff" atama ve karsilastirma satirlari:
+    - Satir 3427 (atama): int64_t bestDiff = 0;
+    - Satir 3429 (karsilastirma): if (r.diff > bestDiff) {
+    - Satir 3430 (atama): bestDiff = r.diff;
+    - Satir 3486 (karsilastirma): uint32_t bestU32 = (bestDiff > 0) ? static_cast<uint32_t>(std::min<int64_t>(bestDiff, UINT32_MAX)) : 0u;
+    - Satir 3499 (karsilastirma): uint32_t bestU32 = (bestDiff > 0) ? static_cast<uint32_t>(std::min<int64_t>(bestDiff, UINT32_MAX)) : 0u;
+- MSVC ile derlenmedi.
+
+=====================================================================
+6. MSVC ile dogrulanmayan noktalar
+=====================================================================
+- Bu surum MSVC ile derlenmedi (`cl.exe`, Visual Studio ve Windows SDK bu Linux ortaminda yok).
+- `build.bat` icindeki `/W4 /sdl /guard:cf` bayraklari altinda gercek MSVC derlemesi (veri-akisi uyarilari, C4505, C4146, C4700, C4703, daraltma uyarilari ve Win32/GDI+ link asamasi) Windows ortaminda dogrulanmalidir.
+- `build.bat` tum gerekli Win32 kutuphanelerini acikca linkler: `user32.lib gdi32.lib gdiplus.lib comctl32.lib shell32.lib advapi32.lib`.
+
+=====================================================================
+7. Oyun icinde yapilacak testler
+=====================================================================
+1) Windows uzerinde Visual Studio 2022 ortaminda `build.bat` calistirip `build\Ko4FunPazarSC.exe` cikisini ve 0 hata/uyari durumunu kontrol edin.
+2) Snapshot yokken ve snapshot varken "Yanlis Fiyat" sekmesinde Adil Fiyat satirlarinin listelenmesini, ozet metnini, arama filtresini, sag tik grup gizlemeyi (`(Adil)` temizligi) ve yeni satir parlamasini (kaybolup geri gelme dahil) test edin.
+3) Moradon kalabalik pazar alaninda "Saticiya Git" ile approach point yaklasimini, merchant hareket ettiginde ve takilma kurtarma sonrasi approach point'in korundugunu, 4500 ms stall kurtarmasini ve <=40 raw mesafede pazar acmayi test edin.
+4) Yuruyus sirasinda Alt-Tab ile odak kaybi, Oto-Tur durdurma ve programi kapatma anlarinda W/S/A/D tuslarinin takili kalmadigini dogrulayin.
+5) `pazar_history.jsonl` + `.1` mevcutken duplicate olmadan yuklendigini ve `modified_map.png` / `Item_Names.txt` dosyalarinin exe dizini veya `%APPDATA%\Ko4FunPazarSC` altindan bulundugunu dogrulayin.
+
+=====================================================================
+8. Geri alma talimati
+=====================================================================
+- Mevcut `src\main.cpp` ve `build.bat` dosyalarinizi yedeklerinizden (veya `Ko4FunPazarSC.rar` arsivinden) geri yukleyip `build.bat` dosyasini yeniden calistirarak onceki `build\Ko4FunPazarSC.exe` surumune donebilirsiniz.

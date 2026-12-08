@@ -1,0 +1,2 @@
+# KO4FUN Sniper Alarm Listesi (ItemID=MaxFiyatNoah)
+# Ornek: 379021000=2500000
